@@ -50,15 +50,6 @@ Solver::Solver(double mu, double eps, const Mesh &mesh,
   this->E0 = std::sqrt((4 * this->P * this->omega * mu) /
                        (this->a * this->b * this->beta));
 
-  this->E_iterates =
-      std::vector<Eigen::Vector<double, 6>,
-                  Eigen::aligned_allocator<Eigen::Vector<double, 6>>>{};
-  this->E_iterates.resize(this->n_elems * iterations);
-  this->H_iterates =
-      std::vector<Eigen::Vector<double, 6>,
-                  Eigen::aligned_allocator<Eigen::Vector<double, 6>>>{};
-  this->H_iterates.resize(this->n_elems * iterations);
-
   this->old_E_iterates =
       std::vector<Eigen::Vector<double, 6>,
                   Eigen::aligned_allocator<Eigen::Vector<double, 6>>>{};
@@ -193,10 +184,9 @@ Eigen::Vector3d Solver::H_inc(double time,
 Eigen::Vector<double, 6> Solver::compute_flux_E(size_t t_index, size_t epoch) {
 
   const Eigen::Vector<double, 6> &E_int =
-      epoch > 0 ? this->E_iterates.at(_index(t_index, epoch - 1))
-                : this->zero_vec;
-  const Eigen::Vector<double, 6> &H_int =
-      this->H_iterates.at(_index(t_index, epoch));
+      epoch > 0 ? this->old_E_iterates[t_index] : this->zero_vec;
+
+  const Eigen::Vector<double, 6> &H_int = this->new_H_iterates[t_index];
   Eigen::Vector<double, 6> flux = Eigen::Vector<double, 6>::Zero();
 
   const auto &faces = this->mesh.get_tetrahedron(t_index).get_faces();
@@ -234,8 +224,7 @@ Eigen::Vector<double, 6> Solver::compute_flux_E(size_t t_index, size_t epoch) {
         flux.noalias() += Eigen::Vector<double, 6>::Zero();
       }
     } else {
-      const auto &H_ext =
-          this->H_iterates.at(_index(neighbors.at(f_index), epoch));
+      const auto &H_ext = this->new_H_iterates[neighbors.at(f_index)];
       flux.noalias() += 0.5 * (A_ext * H_ext) - 0.5 * (A_int * H_int);
     }
   }
@@ -244,11 +233,10 @@ Eigen::Vector<double, 6> Solver::compute_flux_E(size_t t_index, size_t epoch) {
 };
 Eigen::Vector<double, 6> Solver::compute_flux_H(size_t t_index, size_t epoch) {
   const Eigen::Vector<double, 6> &E_int =
-      epoch > 0 ? this->E_iterates.at(_index(t_index, epoch - 1))
-                : this->zero_vec;
+      epoch > 0 ? this->old_E_iterates[t_index] : this->zero_vec;
   const Eigen::Vector<double, 6> &H_int =
-      epoch > 0 ? this->H_iterates.at(_index(t_index, epoch - 1))
-                : this->zero_vec;
+      epoch > 0 ? this->old_H_iterates[t_index] : this->zero_vec;
+
   Eigen::Vector<double, 6> flux = Eigen::Vector<double, 6>::Zero();
 
   const auto &faces = this->mesh.get_tetrahedron(t_index).get_faces();
@@ -287,10 +275,9 @@ Eigen::Vector<double, 6> Solver::compute_flux_H(size_t t_index, size_t epoch) {
         flux += -(A_int * E_int);
       }
     } else {
-      const auto &E_ext =
-          epoch > 0
-              ? this->E_iterates.at(_index(neighbors.at(f_index), epoch - 1))
-              : this->zero_vec;
+      const auto &E_ext = epoch > 0
+                              ? this->old_E_iterates[neighbors.at(f_index)]
+                              : this->zero_vec;
       flux.noalias() += 0.5 * (A_ext * E_ext) - 0.5 * (A_int * E_int);
     }
   }
@@ -340,55 +327,49 @@ inline size_t Solver::_index(size_t t_index, size_t epoch) const {
   return this->n_elems * epoch + t_index;
 }
 
-void Solver::solve(){
-#pragma omp parallel
-    {
+void Solver::first_step() {
+  for (size_t t_index = 0; t_index < this->n_elems; t_index++) {
+    const auto flux_H = this->compute_flux_H(t_index, 0);
+    this->old_H_iterates[t_index] =
+        -this->dt * this->manager.T_mu_decomp[t_index].solve(flux_H);
+  }
 
-#pragma omp for schedule(static)
-        for (size_t t_index = 0; t_index < this -> n_elems;
-             t_index++){const auto flux_H = this->compute_flux_H(t_index, 0);
-this->H_iterates.at(_index(t_index, 0)) =
-    -this->dt * this->manager.T_mu_decomp[t_index].solve(flux_H);
-}
-#pragma omp for schedule(static)
-for (size_t t_index = 0; t_index < this->n_elems; t_index++) {
-  const auto flux_E = this->compute_flux_E(t_index, 0);
-  this->E_iterates.at(_index(t_index, 0)) =
-      this->dt * this->manager.T_eps_decomp[t_index].solve(flux_E);
+  for (size_t t_index = 0; t_index < this->n_elems; t_index++) {
+    const auto flux_E = this->compute_flux_E(t_index, 0);
+    this->old_E_iterates[t_index] =
+        this->dt * this->manager.T_eps_decomp[t_index].solve(flux_E);
+  }
 }
 
-for (const size_t i : tq::trange(this->iterations - 1)) {
-  size_t epoch = i + 1;
-
-#pragma omp for schedule(static)
+void Solver::step() {
   for (size_t t_index = 0; t_index < this->n_elems; t_index++) {
     const auto &T_mu_dec = this->manager.T_mu_decomp[t_index];
     const auto &S = this->manager.S[t_index];
 
-    const auto flux_H = this->compute_flux_H(t_index, epoch);
+    const auto flux_H = this->compute_flux_H(t_index, this->epoch);
 
-    const auto solved = T_mu_dec.solve(
-        S * this->E_iterates[_index(t_index, epoch - 1)] + flux_H);
-    this->H_iterates[_index(t_index, epoch)] =
-        this->H_iterates[_index(t_index, epoch - 1)] - this->dt * solved;
+    const auto solved =
+        T_mu_dec.solve(S * this->old_E_iterates[t_index] + flux_H);
+    this->new_H_iterates[t_index] =
+        this->old_H_iterates[t_index] - this->dt * solved;
   }
 
-#pragma omp for schedule(static)
   for (size_t t_index = 0; t_index < this->n_elems; t_index++) {
     const auto &T_eps_dec = this->manager.T_eps_decomp[t_index];
     const auto &S = this->manager.S[t_index];
 
-    const auto flux_E = this->compute_flux_E(t_index, epoch);
+    const auto flux_E = this->compute_flux_E(t_index, this->epoch);
 
     const auto solved =
-        T_eps_dec.solve(S * this->H_iterates[_index(t_index, epoch)] + flux_E);
-    this->E_iterates[_index(t_index, epoch)] =
-        this->E_iterates[_index(t_index, epoch - 1)] + this->dt * solved;
+        T_eps_dec.solve(S * this->new_H_iterates[t_index] + flux_E);
+    this->new_E_iterates[t_index] =
+        this->old_E_iterates[t_index] + this->dt * solved;
   }
+
+  // Swap old and new interpolation vectors
+  this->old_E_iterates.swap(this->new_E_iterates);
+  this->old_H_iterates.swap(this->new_H_iterates);
 }
-}
-}
-;
 
 void Solver::postprocess() {
 

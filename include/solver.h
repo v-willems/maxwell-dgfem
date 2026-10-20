@@ -1,4 +1,5 @@
 #pragma once
+#include "interpolation_typing.h"
 #include "matrix_manager.h"
 #include <array>
 #include <gmsh.h>
@@ -47,13 +48,13 @@ private:
   double E0;                       // Incidence E-field
   double abci_impedance_scale{1.0};
   double abco_impedance_scale{1.0};
+  size_t epoch;
   size_t n_elems;
 
   // These vectors have to be 2D ~ n_elements * iterations
   // To compute the index, we compute the usual index function
-  std::vector<Eigen::Vector<double, 6>,
-              Eigen::aligned_allocator<Eigen::Vector<double, 6>>>
-      new_E_iterates, old_E_iterates, new_H_iterates, old_H_iterates;
+  InterpolationVector new_E_iterates, old_E_iterates, new_H_iterates,
+      old_H_iterates;
 
   std::vector<Eigen::Vector<double, 3>,
               Eigen::aligned_allocator<Eigen::Vector<double, 3>>>
@@ -103,6 +104,7 @@ public:
                                           const Eigen::Vector3d &x) const;
   Eigen::Vector3d get_H_value_at_physical(size_t t_index, size_t epoch,
                                           const Eigen::Vector3d &x) const;
+
   double get_time_step() const;
   double discrete_energy(size_t epoch) const;
   EnergyDiagnostic energy_diagnostic(size_t epoch) const;
@@ -110,5 +112,7 @@ public:
   void set_port_impedance_scales(double abci_scale, double abco_scale);
   void prepare();
   void solve();
+  void step();
+  void first_step();
   void postprocess();
 };

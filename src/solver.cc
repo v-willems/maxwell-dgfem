@@ -59,6 +59,23 @@ Solver::Solver(double mu, double eps, const Mesh &mesh,
                   Eigen::aligned_allocator<Eigen::Vector<double, 6>>>{};
   this->H_iterates.resize(this->n_elems * iterations);
 
+  this->old_E_iterates =
+      std::vector<Eigen::Vector<double, 6>,
+                  Eigen::aligned_allocator<Eigen::Vector<double, 6>>>{};
+  this->old_E_iterates.resize(this->n_elems);
+  this->new_E_iterates =
+      std::vector<Eigen::Vector<double, 6>,
+                  Eigen::aligned_allocator<Eigen::Vector<double, 6>>>{};
+  this->new_E_iterates.resize(this->n_elems);
+  this->old_H_iterates =
+      std::vector<Eigen::Vector<double, 6>,
+                  Eigen::aligned_allocator<Eigen::Vector<double, 6>>>{};
+  this->old_H_iterates.resize(this->n_elems);
+  this->new_H_iterates =
+      std::vector<Eigen::Vector<double, 6>,
+                  Eigen::aligned_allocator<Eigen::Vector<double, 6>>>{};
+  this->new_H_iterates.resize(this->n_elems);
+
   this->E_approx =
       std::vector<Eigen::Vector<double, 3>,
                   Eigen::aligned_allocator<Eigen::Vector<double, 3>>>{};
@@ -91,8 +108,7 @@ void Solver::prepare() {
         this->mesh.get_tetrahedron(t_index).get_node_coords();
 
     const auto &jac_decomp = this->manager.jacobian_decomp[t_index];
-    const auto &jac_T_decomp =
-        this->manager.jacobian_T_decomp[t_index];
+    const auto &jac_T_decomp = this->manager.jacobian_T_decomp[t_index];
 
     for (size_t f = 0; f < 4; f++) {
 
@@ -206,20 +222,21 @@ Eigen::Vector<double, 6> Solver::compute_flux_E(size_t t_index, size_t epoch) {
     if (neighbors.at(f_index) == -1) {
       if (physical_group == this->mesh.ABCI) {
         const auto &bH = this->build_bH(t_index, f_index, timestep);
-        flux += (this->abci_impedance_scale * 0.5 * (1 / this->Z_waveguide) *
-                 (F * E_int)) -
-                (0.5 * (A_int * H_int)) - ((1 / this->Z_waveguide) * bH);
+        flux.noalias() += (this->abci_impedance_scale * 0.5 *
+                           (1 / this->Z_waveguide) * (F * E_int)) -
+                          (0.5 * (A_int * H_int)) -
+                          ((1 / this->Z_waveguide) * bH);
       } else if (physical_group == this->mesh.ABCO) {
-        flux += -0.5 * (A_int * H_int) + this->abco_impedance_scale * 0.5 *
-                                             (1 / this->Z_waveguide) *
-                                             (F * E_int);
+        flux.noalias() +=
+            -0.5 * (A_int * H_int) + this->abco_impedance_scale * 0.5 *
+                                         (1 / this->Z_waveguide) * (F * E_int);
       } else if (physical_group == this->mesh.Dirichlet) {
-        flux += Eigen::Vector<double, 6>::Zero();
+        flux.noalias() += Eigen::Vector<double, 6>::Zero();
       }
     } else {
       const auto &H_ext =
           this->H_iterates.at(_index(neighbors.at(f_index), epoch));
-      flux += 0.5 * (A_ext * H_ext) - 0.5 * (A_int * H_int);
+      flux.noalias() += 0.5 * (A_ext * H_ext) - 0.5 * (A_int * H_int);
     }
   }
 
@@ -258,13 +275,14 @@ Eigen::Vector<double, 6> Solver::compute_flux_H(size_t t_index, size_t epoch) {
     if (neighbors.at(f_index) == -1) {
       if (physical_group == this->mesh.ABCI) {
         const auto &bE = this->build_bE(t_index, f_index, timestep);
-        flux += bE -
-                (this->abci_impedance_scale * 0.5 * this->Z_waveguide *
-                 (F * H_int)) -
-                (0.5 * (A_int * E_int));
+        flux.noalias() += bE -
+                          (this->abci_impedance_scale * 0.5 *
+                           this->Z_waveguide * (F * H_int)) -
+                          (0.5 * (A_int * E_int));
       } else if (physical_group == this->mesh.ABCO) {
-        flux += -0.5 * (A_int * E_int) - this->abco_impedance_scale * 0.5 *
-                                             this->Z_waveguide * (F * H_int);
+        flux.noalias() += -0.5 * (A_int * E_int) - this->abco_impedance_scale *
+                                                       0.5 * this->Z_waveguide *
+                                                       (F * H_int);
       } else if (physical_group == this->mesh.Dirichlet) {
         flux += -(A_int * E_int);
       }
@@ -273,7 +291,7 @@ Eigen::Vector<double, 6> Solver::compute_flux_H(size_t t_index, size_t epoch) {
           epoch > 0
               ? this->E_iterates.at(_index(neighbors.at(f_index), epoch - 1))
               : this->zero_vec;
-      flux += 0.5 * (A_ext * E_ext) - 0.5 * (A_int * E_int);
+      flux.noalias() += 0.5 * (A_ext * E_ext) - 0.5 * (A_int * E_int);
     }
   }
 
@@ -322,55 +340,55 @@ inline size_t Solver::_index(size_t t_index, size_t epoch) const {
   return this->n_elems * epoch + t_index;
 }
 
-void Solver::solve() {
-  std::cout << "\nSolving...\n";
+void Solver::solve(){
 #pragma omp parallel
-  {
+    {
 
 #pragma omp for schedule(static)
-    for (size_t t_index = 0; t_index < this->n_elems; t_index++) {
-      const auto flux_H = this->compute_flux_H(t_index, 0);
-      this->H_iterates.at(_index(t_index, 0)) =
-          -this->dt * this->manager.T_mu_decomp[t_index].solve(flux_H);
-    }
+        for (size_t t_index = 0; t_index < this -> n_elems;
+             t_index++){const auto flux_H = this->compute_flux_H(t_index, 0);
+this->H_iterates.at(_index(t_index, 0)) =
+    -this->dt * this->manager.T_mu_decomp[t_index].solve(flux_H);
+}
 #pragma omp for schedule(static)
-    for (size_t t_index = 0; t_index < this->n_elems; t_index++) {
-      const auto flux_E = this->compute_flux_E(t_index, 0);
-      this->E_iterates.at(_index(t_index, 0)) =
-          this->dt * this->manager.T_eps_decomp[t_index].solve(flux_E);
-    }
+for (size_t t_index = 0; t_index < this->n_elems; t_index++) {
+  const auto flux_E = this->compute_flux_E(t_index, 0);
+  this->E_iterates.at(_index(t_index, 0)) =
+      this->dt * this->manager.T_eps_decomp[t_index].solve(flux_E);
+}
 
-    for (const size_t i : tq::trange(this->iterations - 1)) {
-      size_t epoch = i + 1;
-
-#pragma omp for schedule(static)
-      for (size_t t_index = 0; t_index < this->n_elems; t_index++) {
-        const auto &T_mu_dec = this->manager.T_mu_decomp[t_index];
-        const auto &S = this->manager.S[t_index];
-
-        const auto flux_H = this->compute_flux_H(t_index, epoch);
-
-        const auto solved = T_mu_dec.solve(
-            S * this->E_iterates[_index(t_index, epoch - 1)] + flux_H);
-        this->H_iterates[_index(t_index, epoch)] =
-            this->H_iterates[_index(t_index, epoch - 1)] - this->dt * solved;
-      }
+for (const size_t i : tq::trange(this->iterations - 1)) {
+  size_t epoch = i + 1;
 
 #pragma omp for schedule(static)
-      for (size_t t_index = 0; t_index < this->n_elems; t_index++) {
-        const auto &T_eps_dec = this->manager.T_eps_decomp[t_index];
-        const auto &S = this->manager.S[t_index];
+  for (size_t t_index = 0; t_index < this->n_elems; t_index++) {
+    const auto &T_mu_dec = this->manager.T_mu_decomp[t_index];
+    const auto &S = this->manager.S[t_index];
 
-        const auto flux_E = this->compute_flux_E(t_index, epoch);
+    const auto flux_H = this->compute_flux_H(t_index, epoch);
 
-        const auto solved = T_eps_dec.solve(
-            S * this->H_iterates[_index(t_index, epoch)] + flux_E);
-        this->E_iterates[_index(t_index, epoch)] =
-            this->E_iterates[_index(t_index, epoch - 1)] + this->dt * solved;
-      }
-    }
+    const auto solved = T_mu_dec.solve(
+        S * this->E_iterates[_index(t_index, epoch - 1)] + flux_H);
+    this->H_iterates[_index(t_index, epoch)] =
+        this->H_iterates[_index(t_index, epoch - 1)] - this->dt * solved;
   }
-};
+
+#pragma omp for schedule(static)
+  for (size_t t_index = 0; t_index < this->n_elems; t_index++) {
+    const auto &T_eps_dec = this->manager.T_eps_decomp[t_index];
+    const auto &S = this->manager.S[t_index];
+
+    const auto flux_E = this->compute_flux_E(t_index, epoch);
+
+    const auto solved =
+        T_eps_dec.solve(S * this->H_iterates[_index(t_index, epoch)] + flux_E);
+    this->E_iterates[_index(t_index, epoch)] =
+        this->E_iterates[_index(t_index, epoch - 1)] + this->dt * solved;
+  }
+}
+}
+}
+;
 
 void Solver::postprocess() {
 

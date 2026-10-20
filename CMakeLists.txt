@@ -13,6 +13,7 @@ add_library(fem
   src/tetrahedron.cc
   src/solver.cc
   src/visualizer.cc
+  src/polyscope_visualizer.cc
 )
 
 target_include_directories(fem PUBLIC
@@ -39,6 +40,18 @@ find_package(gmsh CONFIG REQUIRED)
 
 find_package(OpenMP REQUIRED COMPONENTS CXX)
 target_link_libraries(fem PUBLIC OpenMP::OpenMP_CXX)
+
+include(FetchContent)
+
+FetchContent_Declare(
+    polyscope
+    GIT_REPOSITORY https://github.com/nmwsharp/polyscope.git
+    GIT_TAG v2.6.1
+    GIT_SHALLOW TRUE
+    GIT_SUBMODULES ""
+    PATCH_COMMAND git submodule update --init --recursive --depth 1
+)
+FetchContent_MakeAvailable(polyscope)
 
 # find_package(JPEG REQUIRED)
 # target_link_libraries(fast PRIVATE JPEG::JPEG)
@@ -85,7 +98,7 @@ add_executable(fast src/main.cpp)
 target_compile_features(fast PUBLIC cxx_std_20)
 set_target_properties(fast PROPERTIES CXX_EXTENSIONS OFF)
 
-target_link_libraries(fast PRIVATE fem)
+target_link_libraries(fast PRIVATE fem polyscope)
 
 # Testing
 
@@ -119,6 +132,6 @@ target_link_libraries(fem_tests
 add_test(NAME fem_tests COMMAND fem_tests)
 
 if(CMAKE_BUILD_TYPE STREQUAL "Release")
-   target_compile_options(fem PRIVATE -O3)
-   target_compile_options(fast PRIVATE -O3)
+   target_compile_options(fem PRIVATE -O3 -march=native -g -DNDEBUG)
+   target_compile_options(fast PRIVATE -O3 -march=native -g -DNDEBUG)
 endif()

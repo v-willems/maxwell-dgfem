@@ -2,6 +2,8 @@
 #include <array>
 #include <cstdlib>
 #include <iostream>
+#include <polyscope/polyscope.h>
+#include <polyscope/volume_mesh.h>
 #include <unistd.h>
 
 #include <gmsh.h> // Gmsh C++ API
@@ -55,24 +57,54 @@ int main(int argc, char *argv[]) {
   m.build(mesh_file);
   std::array<size_t, 4> abc_i_axis_counts{};
   std::array<size_t, 4> abc_o_axis_counts{};
-  std::cout << "ABCI boundary planes x/y/z/other: " << abc_i_axis_counts[0]
-            << "/" << abc_i_axis_counts[1] << "/" << abc_i_axis_counts[2] << "/"
-            << abc_i_axis_counts[3] << "\n";
-  std::cout << "ABCO boundary planes x/y/z/other: " << abc_o_axis_counts[0]
-            << "/" << abc_o_axis_counts[1] << "/" << abc_o_axis_counts[2] << "/"
-            << abc_o_axis_counts[3] << "\n";
   MatrixManager mm{m.get_n_elements(), constants::EPS_0, constants::MU_0, m};
 
   mm.build_matrices();
 
   Solver s{constants::MU_0, constants::EPS_0, m, mm,
            iterations,      frequency_ghz,    1};
-  const double simulated_time = iterations * s.get_time_step();
-  std::cout << "Simulated time: " << simulated_time
-            << " s, free-space travel distance: "
-            << constants::C * simulated_time
-            << " m, source periods: " << simulated_time * frequency_ghz * 1.0e9
-            << "\n";
+  // const double simulated_time = iterations * s.get_time_step();
+  // std::cout << "Simulated time: " << simulated_time
+  //           << " s, free-space travel distance: "
+  //           << constants::C * simulated_time
+  //           << " m, source periods: " << simulated_time * frequency_ghz
+  //           * 1.0e9
+  //           << "\n";
+  std::vector<std::array<double, 3>> vertices;
+  std::vector<std::array<size_t, 4>> tetIndices;
+  std::unordered_map<size_t, size_t> vertexIndexByTag;
+
+  vertices.reserve(4 * m.get_n_elements());
+  tetIndices.reserve(m.get_n_elements());
+
+  for (size_t t = 0; t < m.get_n_elements(); ++t) {
+    const auto &tet = m.get_tetrahedron(t);
+    const auto &coords = tet.get_node_coords(); // 3x4: nodes are columns
+    const auto &tags = tet.get_node_tags();
+
+    std::array<size_t, 4> indices{};
+
+    for (size_t localNode = 0; localNode < 4; ++localNode) {
+      auto [it, inserted] =
+          vertexIndexByTag.try_emplace(tags[localNode], vertices.size());
+
+      if (inserted) {
+        vertices.push_back({
+            coords(0, localNode),
+            coords(1, localNode),
+            coords(2, localNode),
+        });
+      }
+
+      indices[localNode] = it->second;
+    }
+
+    tetIndices.push_back(indices);
+  }
+
+  polyscope::init();
+  polyscope::registerTetMesh("mesh", vertices, tetIndices);
+  polyscope::show();
   s.prepare();
   s.solve();
   s.postprocess();

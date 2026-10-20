@@ -53,7 +53,7 @@ private:
   // To compute the index, we compute the usual index function
   std::vector<Eigen::Vector<double, 6>,
               Eigen::aligned_allocator<Eigen::Vector<double, 6>>>
-      E_iterates, H_iterates;
+      new_E_iterates, old_E_iterates, new_H_iterates, old_H_iterates;
 
   std::vector<Eigen::Vector<double, 3>,
               Eigen::aligned_allocator<Eigen::Vector<double, 3>>>

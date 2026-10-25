@@ -14,6 +14,7 @@ add_library(fem
   src/solver.cc
   src/visualizer.cc
   src/polyscope_visualizer.cc
+  src/complete_field_evaluators.cc
 )
 
 target_include_directories(fem PUBLIC

@@ -2,8 +2,6 @@
 #include <array>
 #include <cstdlib>
 #include <iostream>
-#include <polyscope/polyscope.h>
-#include <polyscope/volume_mesh.h>
 #include <unistd.h>
 
 #include <gmsh.h> // Gmsh C++ API

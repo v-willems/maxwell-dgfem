@@ -1,5 +1,7 @@
 # Maxwell-DGFEM
 
+https://github.com/user-attachments/assets/c66a243e-4c41-4c31-832f-f07577778cf8
+
 ## Introduction
 
 A discontinuous Galerkin finite element solver for Maxwell’s equations in the time domain - it **simulates electromagnetic waves**! The solver operates on tetrahedral meshes and uses local Nédélec basis functions with centered numerical fluxes across shared faces. A prescribed incident field excites the TE10-mode wave in the waveguide, while Silver-Müller absorbing boundary conditions were implemented to reduce reflections at the domain boundaries.

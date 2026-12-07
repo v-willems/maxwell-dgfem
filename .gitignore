@@ -1,3 +1,5 @@
 .DS_Store
 build/*
 out/*
+.polyscope.ini
+.imgui.ini

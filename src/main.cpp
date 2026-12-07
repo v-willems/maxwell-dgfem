@@ -7,8 +7,10 @@
 #include <polyscope/polyscope.h>
 #include <polyscope/volume_mesh.h>
 
+#include "complete_field_evalutor.h"
 #include "matrix_manager.h"
 #include "mesh.h"
+#include "polyscope_controller.h"
 #include "solver.h"
 
 void print_usage(const char *program) {
@@ -61,6 +63,14 @@ int main(int argc, char *argv[]) {
   mm.build_matrices();
 
   Solver s{constants::MU_0, constants::EPS_0, m, mm, frequency_ghz, 1};
+
+  s.prepare();
+
+  CompleteFieldEvalutor e{mm, m};
+  gmsh::finalize();
+
+  PolyscopeController controller(m, s, e);
+  controller.launch();
   // const double simulated_time = iterations * s.get_time_step();
   // std::cout << "Simulated time: " << simulated_time
   //           << " s, free-space travel distance: "
@@ -68,41 +78,4 @@ int main(int argc, char *argv[]) {
   //           << " m, source periods: " << simulated_time * frequency_ghz
   //           * 1.0e9
   //           << "\n";
-  std::vector<std::array<double, 3>> vertices;
-  std::vector<std::array<size_t, 4>> tetIndices;
-  std::unordered_map<size_t, size_t> vertexIndexByTag;
-
-  vertices.reserve(4 * m.get_n_elements());
-  tetIndices.reserve(m.get_n_elements());
-
-  for (size_t t = 0; t < m.get_n_elements(); ++t) {
-    const auto &tet = m.get_tetrahedron(t);
-    const auto &coords = tet.get_node_coords(); // 3x4: nodes are columns
-    const auto &tags = tet.get_node_tags();
-
-    std::array<size_t, 4> indices{};
-
-    for (size_t localNode = 0; localNode < 4; ++localNode) {
-      auto [it, inserted] =
-          vertexIndexByTag.try_emplace(tags[localNode], vertices.size());
-
-      if (inserted) {
-        vertices.push_back({
-            coords(0, localNode),
-            coords(1, localNode),
-            coords(2, localNode),
-        });
-      }
-
-      indices[localNode] = it->second;
-    }
-
-    tetIndices.push_back(indices);
-  }
-
-  s.prepare();
-  gmsh::finalize();
-  polyscope::init();
-  polyscope::registerTetMesh("mesh", vertices, tetIndices);
-  polyscope::show();
 }

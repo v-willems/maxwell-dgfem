@@ -1,6 +1,7 @@
 #pragma once
 #include "interpolation_typing.h"
 #include "matrix_manager.h"
+#include "state_view.h"
 #include <array>
 #include <gmsh.h>
 #include <mesh.h>
@@ -33,7 +34,7 @@ private:
   double E0;                       // Incidence E-field
   double abci_impedance_scale{1.0};
   double abco_impedance_scale{1.0};
-  size_t epoch;
+  size_t epoch{0};
   size_t n_elems;
 
   // These vectors have to be 2D ~ n_elements * iterations
@@ -69,7 +70,8 @@ public:
          double f, double P);
 
   void prepare();
-  void solve();
   void step();
   void first_step();
+  StateView state() const;
+  void reset();
 };

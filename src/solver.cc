@@ -1,4 +1,5 @@
 #include "shape_functions.h"
+#include "state_view.h"
 #include <Eigen/SVD>
 #include <cmath>
 #include <iostream>
@@ -51,20 +52,20 @@ Solver::Solver(double mu, double eps, const Mesh &mesh,
 
   this->old_E_iterates =
       std::vector<Eigen::Vector<double, 6>,
-                  Eigen::aligned_allocator<Eigen::Vector<double, 6>>>{};
-  this->old_E_iterates.resize(this->n_elems);
+                  Eigen::aligned_allocator<Eigen::Vector<double, 6>>>(
+          this->n_elems, Eigen::Vector<double, 6>::Zero());
   this->new_E_iterates =
       std::vector<Eigen::Vector<double, 6>,
-                  Eigen::aligned_allocator<Eigen::Vector<double, 6>>>{};
-  this->new_E_iterates.resize(this->n_elems);
+                  Eigen::aligned_allocator<Eigen::Vector<double, 6>>>(
+          this->n_elems, Eigen::Vector<double, 6>::Zero());
   this->old_H_iterates =
       std::vector<Eigen::Vector<double, 6>,
-                  Eigen::aligned_allocator<Eigen::Vector<double, 6>>>{};
-  this->old_H_iterates.resize(this->n_elems);
+                  Eigen::aligned_allocator<Eigen::Vector<double, 6>>>(
+          this->n_elems, Eigen::Vector<double, 6>::Zero());
   this->new_H_iterates =
       std::vector<Eigen::Vector<double, 6>,
-                  Eigen::aligned_allocator<Eigen::Vector<double, 6>>>{};
-  this->new_H_iterates.resize(this->n_elems);
+                  Eigen::aligned_allocator<Eigen::Vector<double, 6>>>(
+          this->n_elems, Eigen::Vector<double, 6>::Zero());
 
   this->normal = std::vector<std::array<Eigen::Vector3d, 4>>{};
   this->normal.resize(this->n_elems);
@@ -314,45 +315,83 @@ Eigen::Vector<double, 6> Solver::build_bH(size_t t_index, size_t f_index,
 };
 
 void Solver::first_step() {
-  for (size_t t_index = 0; t_index < this->n_elems; t_index++) {
-    const auto flux_H = this->compute_flux_H(t_index, 0);
-    this->old_H_iterates[t_index] =
-        -this->dt * this->manager.T_mu_decomp[t_index].solve(flux_H);
-  }
+  if (epoch > 0)
+    throw std::runtime_error("Called first step at epoch later than 0");
+#pragma omp parallel
 
-  for (size_t t_index = 0; t_index < this->n_elems; t_index++) {
-    const auto flux_E = this->compute_flux_E(t_index, 0);
-    this->old_E_iterates[t_index] =
-        this->dt * this->manager.T_eps_decomp[t_index].solve(flux_E);
+  {
+#pragma omp for schedule(static)
+    for (size_t t_index = 0; t_index < this->n_elems; t_index++) {
+      const auto flux_H = this->compute_flux_H(t_index, 0);
+      this->new_H_iterates[t_index] =
+          -this->dt * this->manager.T_mu_decomp[t_index].solve(flux_H);
+    }
+
+#pragma omp for schedule(static)
+    for (size_t t_index = 0; t_index < this->n_elems; t_index++) {
+      const auto flux_E = this->compute_flux_E(t_index, 0);
+      this->new_E_iterates[t_index] =
+          this->dt * this->manager.T_eps_decomp[t_index].solve(flux_E);
+    }
   }
+  this->old_E_iterates.swap(this->new_E_iterates);
+  this->old_H_iterates.swap(this->new_H_iterates);
+  this->epoch++;
 }
 
 void Solver::step() {
-  for (size_t t_index = 0; t_index < this->n_elems; t_index++) {
-    const auto &T_mu_dec = this->manager.T_mu_decomp[t_index];
-    const auto &S = this->manager.S[t_index];
+  if (epoch == 0)
+    throw std::runtime_error(
+        "Step called on epoch 0 - call first_step instead");
+#pragma omp parallel
 
-    const auto flux_H = this->compute_flux_H(t_index, this->epoch);
+  {
+#pragma omp for schedule(static)
+    for (size_t t_index = 0; t_index < this->n_elems; t_index++) {
+      const auto &T_mu_dec = this->manager.T_mu_decomp[t_index];
+      const auto &S = this->manager.S[t_index];
 
-    const auto solved =
-        T_mu_dec.solve(S * this->old_E_iterates[t_index] + flux_H);
-    this->new_H_iterates[t_index] =
-        this->old_H_iterates[t_index] - this->dt * solved;
-  }
+      const auto flux_H = this->compute_flux_H(t_index, this->epoch);
 
-  for (size_t t_index = 0; t_index < this->n_elems; t_index++) {
-    const auto &T_eps_dec = this->manager.T_eps_decomp[t_index];
-    const auto &S = this->manager.S[t_index];
+      const auto solved =
+          T_mu_dec.solve(S * this->old_E_iterates[t_index] + flux_H);
+      this->new_H_iterates[t_index] =
+          this->old_H_iterates[t_index] - this->dt * solved;
+    }
 
-    const auto flux_E = this->compute_flux_E(t_index, this->epoch);
+#pragma omp for schedule(static)
+    for (size_t t_index = 0; t_index < this->n_elems; t_index++) {
+      const auto &T_eps_dec = this->manager.T_eps_decomp[t_index];
+      const auto &S = this->manager.S[t_index];
 
-    const auto solved =
-        T_eps_dec.solve(S * this->new_H_iterates[t_index] + flux_E);
-    this->new_E_iterates[t_index] =
-        this->old_E_iterates[t_index] + this->dt * solved;
+      const auto flux_E = this->compute_flux_E(t_index, this->epoch);
+
+      const auto solved =
+          T_eps_dec.solve(S * this->new_H_iterates[t_index] + flux_E);
+      this->new_E_iterates[t_index] =
+          this->old_E_iterates[t_index] + this->dt * solved;
+    }
   }
 
   // Swap old and new interpolation vectors
   this->old_E_iterates.swap(this->new_E_iterates);
   this->old_H_iterates.swap(this->new_H_iterates);
+  this->epoch++;
+}
+
+StateView Solver::state() const {
+  return {.epoch = this->epoch,
+          .time = this->epoch * this->dt,
+          .E_interpolation = this->old_E_iterates,
+          .H_interpolation = this->old_H_iterates};
+}
+
+void Solver::reset() {
+  this->epoch = 0;
+  for (auto &v : old_E_iterates) {
+    v.setZero();
+  }
+  for (auto &v : old_H_iterates) {
+    v.setZero();
+  }
 }

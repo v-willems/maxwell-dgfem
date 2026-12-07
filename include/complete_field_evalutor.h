@@ -5,7 +5,7 @@
 #include "state_view.h"
 #include <Eigen/Dense>
 
-class CompleteFieldEvalutor : FieldEvaluator {
+class CompleteFieldEvalutor : public FieldEvaluator {
 private:
   MatrixManager &matrix_manager;
   Mesh &mesh_manager;
@@ -14,5 +14,5 @@ private:
 public:
   CompleteFieldEvalutor(MatrixManager &mm, Mesh &m)
       : matrix_manager(mm), mesh_manager(m) {};
-  EvaluatedFields evaluate(StateView);
+  EvaluatedFields evaluate(StateView) override;
 };

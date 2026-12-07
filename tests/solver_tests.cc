@@ -27,6 +27,17 @@ double triangle_area(const Eigen::Matrix<double, 3, 3> &coords) {
                    .norm();
 }
 
+// The caller controls the run length; Solver no longer stores all epochs.
+void run_steps(Solver &solver, int iterations) {
+  if (iterations <= 0) {
+    return;
+  }
+  solver.first_step();
+  for (int step = 1; step < iterations; ++step) {
+    solver.step();
+  }
+}
+
 double solve_max_field(const std::filesystem::path &mesh_path, int iterations) {
   Mesh mesh;
   mesh.build(mesh_path.string());
@@ -35,10 +46,9 @@ double solve_max_field(const std::filesystem::path &mesh_path, int iterations) {
                         constants::MU_0, mesh);
   manager.build_matrices();
 
-  Solver solver(constants::MU_0, constants::EPS_0, mesh, manager, iterations,
-                10.0, 1.0);
+  Solver solver(constants::MU_0, constants::EPS_0, mesh, manager, 10.0, 1.0);
   solver.prepare();
-  solver.solve();
+  run_steps(solver, iterations);
   solver.postprocess();
 
   double max_field = 0.0;
@@ -572,7 +582,7 @@ protected:
         std::make_unique<MatrixManager>(mesh->get_n_elements(), 1.0, 1.0, *mesh);
     manager->build_matrices();
 
-    solver = std::make_unique<Solver>(1.0, 1.0, *mesh, *manager, 1, 10.0, 1.0);
+    solver = std::make_unique<Solver>(1.0, 1.0, *mesh, *manager, 10.0, 1.0);
     solver->prepare();
   }
 
@@ -615,7 +625,7 @@ TEST(SolverUnits, VacuumMaterialUsesLightSpeedTimeStep) {
                         constants::MU_0, mesh);
   manager.build_matrices();
 
-  Solver solver(constants::MU_0, constants::EPS_0, mesh, manager, 1, 10.0, 1.0);
+  Solver solver(constants::MU_0, constants::EPS_0, mesh, manager, 10.0, 1.0);
 
   const double expected_dt =
       mesh.get_smallest_edge_len() / (50.0 * constants::C);
@@ -636,7 +646,7 @@ TEST(SolverUnits, UnitMaterialCreatesUnresolvedGigahertzTimeScale) {
   MatrixManager manager(mesh.get_n_elements(), 1.0, 1.0, mesh);
   manager.build_matrices();
 
-  Solver solver(1.0, 1.0, mesh, manager, 1, 10.0, 1.0);
+  Solver solver(1.0, 1.0, mesh, manager, 10.0, 1.0);
 
   const double source_period = 1.0 / (10.0 * 1.0e9);
   EXPECT_GT(solver.get_time_step(), 1.0e6 * source_period);
@@ -658,7 +668,7 @@ TEST(SolverValidation, BelowCutoffExcitationThrows) {
   manager.build_matrices();
 
   EXPECT_THROW(
-      Solver(constants::MU_0, constants::EPS_0, mesh, manager, 1, 1.0, 1.0),
+      Solver(constants::MU_0, constants::EPS_0, mesh, manager, 1.0, 1.0),
       std::invalid_argument);
 
   gmsh::finalize();
@@ -670,16 +680,16 @@ TEST(SolverDiagnostics, SourceFreeClosedCavityOneStepEnergyGrowth) {
 
   Mesh mesh;
   const std::filesystem::path p =
-      std::filesystem::path("..") / ".." / "geometry" / "debug_cube_fine.msh";
+      std::filesystem::path("..") / "geometry" / "debug_cube_fine.msh";
   mesh.build(p.string());
 
   MatrixManager manager(mesh.get_n_elements(), constants::EPS_0,
                         constants::MU_0, mesh);
   manager.build_matrices();
 
-  Solver timestep_source(constants::MU_0, constants::EPS_0, mesh, manager, 1,
-                         20.0, 1.0);
-  const double dt = timestep_source.get_time_step();
+  // This test advances its own source-free operator, independently of Solver.
+  // Use the same vacuum step as advance_source_free().
+  const double dt = mesh.get_smallest_edge_len() / (50.0 * constants::C);
 
   std::vector<Eigen::Vector<double, 6>> E0(mesh.get_n_elements());
   std::vector<Eigen::Vector<double, 6>> H0(mesh.get_n_elements());
@@ -722,7 +732,7 @@ TEST(SolverDiagnostics, SpatialOperatorSkewAdjointResidual) {
 
   Mesh mesh;
   const std::filesystem::path p =
-      std::filesystem::path("..") / ".." / "geometry" / "debug_cube_fine.msh";
+      std::filesystem::path("..") / "geometry" / "debug_cube_fine.msh";
   mesh.build(p.string());
 
   MatrixManager manager(mesh.get_n_elements(), constants::EPS_0,
@@ -795,7 +805,7 @@ TEST(SolverDiagnostics, LocalIntegrationByPartsResidual) {
 
   Mesh mesh;
   const std::filesystem::path p =
-      std::filesystem::path("..") / ".." / "geometry" / "debug_cube_fine.msh";
+      std::filesystem::path("..") / "geometry" / "debug_cube_fine.msh";
   mesh.build(p.string());
 
   MatrixManager manager(mesh.get_n_elements(), constants::EPS_0,
@@ -834,7 +844,7 @@ TEST(SolverDiagnostics, SharedFaceExternalMatrixOrientation) {
 
   Mesh mesh;
   const std::filesystem::path p =
-      std::filesystem::path("..") / ".." / "geometry" / "debug_cube_fine.msh";
+      std::filesystem::path("..") / "geometry" / "debug_cube_fine.msh";
   mesh.build(p.string());
 
   MatrixManager manager(mesh.get_n_elements(), constants::EPS_0,
@@ -861,14 +871,13 @@ TEST(SolverDiagnostics, OutputBoundaryHomogeneousTermsAreDissipative) {
 
   Mesh mesh;
   const std::filesystem::path p =
-      std::filesystem::path("..") / ".." / "geometry" / "debug_cube_fine.msh";
+      std::filesystem::path("..") / "geometry" / "debug_cube_fine.msh";
   mesh.build(p.string());
 
   MatrixManager manager(mesh.get_n_elements(), constants::EPS_0,
                         constants::MU_0, mesh);
   manager.build_matrices();
 
-  Solver solver(constants::MU_0, constants::EPS_0, mesh, manager, 1, 50.0, 1.0);
   const double omega = 2.0 * std::numbers::pi * 50.0e9;
   const double a = mesh.ymax - mesh.ymin;
   const double b = mesh.zmax - mesh.zmin;
@@ -908,7 +917,7 @@ TEST(SolverDiagnostics, DrivenWaveguideEnergyTrace) {
 
   Mesh mesh;
   const std::filesystem::path p =
-      std::filesystem::path("..") / ".." / "geometry" / "debug_cube_fine.msh";
+      std::filesystem::path("..") / "geometry" / "debug_cube_fine.msh";
   mesh.build(p.string());
 
   MatrixManager manager(mesh.get_n_elements(), constants::EPS_0,
@@ -916,10 +925,9 @@ TEST(SolverDiagnostics, DrivenWaveguideEnergyTrace) {
   manager.build_matrices();
 
   constexpr int kIterations = 1500;
-  Solver solver(constants::MU_0, constants::EPS_0, mesh, manager, kIterations,
-                50.0, 1.0);
+  Solver solver(constants::MU_0, constants::EPS_0, mesh, manager, 50.0, 1.0);
   solver.prepare();
-  solver.solve();
+  run_steps(solver, kIterations);
   solver.print_energy_diagnostics(50);
 
   double max_energy = 0.0;
@@ -956,7 +964,7 @@ TEST(SolverDiagnostics, InputPortImpedanceAbsorbsDrivenEnergy) {
 
   Mesh mesh;
   const std::filesystem::path p =
-      std::filesystem::path("..") / ".." / "geometry" / "debug_cube_fine.msh";
+      std::filesystem::path("..") / "geometry" / "debug_cube_fine.msh";
   mesh.build(p.string());
 
   MatrixManager manager(mesh.get_n_elements(), constants::EPS_0,
@@ -967,15 +975,15 @@ TEST(SolverDiagnostics, InputPortImpedanceAbsorbsDrivenEnergy) {
   constexpr size_t kLastEpoch = kIterations - 1;
 
   Solver matched_solver(constants::MU_0, constants::EPS_0, mesh, manager,
-                        kIterations, 50.0, 1.0);
+                        50.0, 1.0);
   matched_solver.prepare();
-  matched_solver.solve();
+  run_steps(matched_solver, kIterations);
 
   Solver no_input_absorption_solver(constants::MU_0, constants::EPS_0, mesh,
-                                    manager, kIterations, 50.0, 1.0);
+                                    manager, 50.0, 1.0);
   no_input_absorption_solver.set_port_impedance_scales(0.0, 1.0);
   no_input_absorption_solver.prepare();
-  no_input_absorption_solver.solve();
+  run_steps(no_input_absorption_solver, kIterations);
 
   const auto matched_diagnostic = matched_solver.energy_diagnostic(kLastEpoch);
   const auto no_input_absorption_diagnostic =
@@ -1037,7 +1045,7 @@ TEST(SolverDiagnostics, DrivenWaveguideMainRunEnergyDistribution) {
 
   Mesh mesh;
   const std::filesystem::path p =
-      std::filesystem::path("..") / ".." / "geometry" / "debug_cube_fine.msh";
+      std::filesystem::path("..") / "geometry" / "debug_cube_fine.msh";
   mesh.build(p.string());
 
   MatrixManager manager(mesh.get_n_elements(), constants::EPS_0,
@@ -1046,10 +1054,9 @@ TEST(SolverDiagnostics, DrivenWaveguideMainRunEnergyDistribution) {
 
   constexpr int kIterations = 5000;
   constexpr size_t kLastEpoch = kIterations - 1;
-  Solver solver(constants::MU_0, constants::EPS_0, mesh, manager, kIterations,
-                30.0, 1.0);
+  Solver solver(constants::MU_0, constants::EPS_0, mesh, manager, 30.0, 1.0);
   solver.prepare();
-  solver.solve();
+  run_steps(solver, kIterations);
 
   const auto diagnostic = solver.energy_diagnostic(kLastEpoch);
   const auto bins = solver_energy_by_x_bin(manager, solver, mesh, kLastEpoch);
@@ -1084,7 +1091,7 @@ TEST(SolverDiagnostics, SourceFreeTe10PacketMovesThroughInterior) {
 
   Mesh mesh;
   const std::filesystem::path p =
-      std::filesystem::path("..") / ".." / "geometry" / "debug_cube_fine.msh";
+      std::filesystem::path("..") / "geometry" / "debug_cube_fine.msh";
   mesh.build(p.string());
 
   MatrixManager manager(mesh.get_n_elements(), constants::EPS_0,
@@ -1242,10 +1249,9 @@ TEST(SolverStability, DrivenWaveguideDoesNotExplodeOnShortRun) {
   manager.build_matrices();
 
   constexpr int kIterations = 5;
-  Solver solver(constants::MU_0, constants::EPS_0, mesh, manager, kIterations,
-                10.0, 1.0);
+  Solver solver(constants::MU_0, constants::EPS_0, mesh, manager, 10.0, 1.0);
   solver.prepare();
-  solver.solve();
+  run_steps(solver, kIterations);
   solver.postprocess();
 
   double max_norm = 0.0;
@@ -1304,9 +1310,9 @@ TEST(SolverStability, FirstStepPostprocessedFieldStaysFinite) {
                         constants::MU_0, mesh);
   manager.build_matrices();
 
-  Solver solver(constants::MU_0, constants::EPS_0, mesh, manager, 1, 10.0, 1.0);
+  Solver solver(constants::MU_0, constants::EPS_0, mesh, manager, 10.0, 1.0);
   solver.prepare();
-  solver.solve();
+  run_steps(solver, 1);
   solver.postprocess();
 
   double max_ez = 0.0;
@@ -1338,9 +1344,9 @@ TEST(SolverFieldEvaluation, PhysicalPointUsesJacobianNotTranspose) {
                         constants::MU_0, mesh);
   manager.build_matrices();
 
-  Solver solver(constants::MU_0, constants::EPS_0, mesh, manager, 1, 10.0, 1.0);
+  Solver solver(constants::MU_0, constants::EPS_0, mesh, manager, 10.0, 1.0);
   solver.prepare();
-  solver.solve();
+  run_steps(solver, 1);
 
   const Eigen::Vector3d xi{0.2, 0.3, 0.1};
   bool checked_non_symmetric_jacobian = false;

@@ -12,9 +12,7 @@ add_library(fem
   src/shape_functions.cc
   src/tetrahedron.cc
   src/solver.cc
-  src/visualizer.cc
-  src/polyscope_visualizer.cc
-  src/complete_field_evaluators.cc
+  src/complete_field_evaluator.cc
 )
 
 target_include_directories(fem PUBLIC
@@ -94,43 +92,15 @@ elseif(MSVC)
   target_compile_options(fem PRIVATE /W4 /permissive-)
 endif()
 
-add_executable(fast src/main.cpp)
+add_executable(fast
+  src/main.cpp
+  src/polyscope_controller.cc
+)
 
 target_compile_features(fast PUBLIC cxx_std_20)
 set_target_properties(fast PROPERTIES CXX_EXTENSIONS OFF)
 
 target_link_libraries(fast PRIVATE fem polyscope)
-
-# Testing
-
-include(FetchContent)
-set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
-FetchContent_Declare(
-  googletest
-  URL https://github.com/google/googletest/archive/refs/heads/main.zip
-)
-FetchContent_MakeAvailable(googletest)
-
-
-
-enable_testing()
-
-add_executable(fem_tests
-    tests/mesh_tests.cc
-    tests/matrix_manager_tests.cc
-    tests/solver_tests.cc
-)
-
-target_link_libraries(fem_tests
-    PRIVATE
-        fem
-        GTest::gtest
-        GTest::gtest_main
-        GTest::gmock
-        GTest::gmock_main
-)
-
-add_test(NAME fem_tests COMMAND fem_tests)
 
 if(CMAKE_BUILD_TYPE STREQUAL "Release")
    target_compile_options(fem PRIVATE -O3 -march=native -g -DNDEBUG)

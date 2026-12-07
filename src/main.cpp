@@ -1,10 +1,11 @@
-#include "visualizer.h"
 #include <array>
 #include <cstdlib>
 #include <iostream>
 #include <unistd.h>
 
 #include <gmsh.h> // Gmsh C++ API
+#include <polyscope/polyscope.h>
+#include <polyscope/volume_mesh.h>
 
 #include "matrix_manager.h"
 #include "mesh.h"
@@ -13,8 +14,8 @@
 void print_usage(const char *program) {
   std::cerr << "Usage: " << program << " -m mesh.msh [options]\n"
             << "\t -m <file>\t Mesh file\n"
-            << "\t -o <file.msh>\t Output file\n"
-            << "\t -n <int>\t Number of iterations\n"
+            // << "\t -o <file.msh>\t Output file\n"
+            // << "\t -n <int>\t Number of iterations\n"
             << "\t -f <double>\t Source frequency\n"
             << "\t -h <> \t Show help\n";
 }
@@ -32,12 +33,12 @@ int main(int argc, char *argv[]) {
     case 'm':
       mesh_file = optarg;
       break;
-    case 'o':
-      output_file = optarg;
-      break;
-    case 'n':
-      iterations = std::atoi(optarg);
-      break;
+    // case 'o':
+    //   output_file = optarg;
+    //   break;
+    // case 'n':
+    //   iterations = std::atoi(optarg);
+    //   break;
     case 'f':
       frequency_ghz = std::atof(optarg);
       break;
@@ -59,8 +60,7 @@ int main(int argc, char *argv[]) {
 
   mm.build_matrices();
 
-  Solver s{constants::MU_0, constants::EPS_0, m, mm,
-           iterations,      frequency_ghz,    1};
+  Solver s{constants::MU_0, constants::EPS_0, m, mm, frequency_ghz, 1};
   // const double simulated_time = iterations * s.get_time_step();
   // std::cout << "Simulated time: " << simulated_time
   //           << " s, free-space travel distance: "
@@ -100,14 +100,9 @@ int main(int argc, char *argv[]) {
     tetIndices.push_back(indices);
   }
 
+  s.prepare();
+  gmsh::finalize();
   polyscope::init();
   polyscope::registerTetMesh("mesh", vertices, tetIndices);
   polyscope::show();
-  s.prepare();
-  s.solve();
-  s.postprocess();
-  Visualizer v{s, m, "Maxwells equations"};
-  v.write_z_slice_gmsh(output_file, 0.5 * (m.zmin + m.zmax), 10);
-  // v.setup(); // Full 3D Gmsh views are much larger; enable only when needed.
-  gmsh::finalize();
 }

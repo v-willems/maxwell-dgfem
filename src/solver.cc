@@ -9,9 +9,8 @@
 #include <tqdm.hpp>
 
 Solver::Solver(double mu, double eps, const Mesh &mesh,
-               const MatrixManager &manager, int iterations, double f, double P)
-    : mu(mu), eps(eps), mesh(mesh), manager(manager), iterations(iterations),
-      f(f), P(P) {
+               const MatrixManager &manager, double f, double P)
+    : mu(mu), eps(eps), mesh(mesh), manager(manager), f(f), P(P) {
 
   this->n_elems = mesh.get_n_elements();
   this->mu_r = mu / constants::MU_0;
@@ -66,15 +65,6 @@ Solver::Solver(double mu, double eps, const Mesh &mesh,
       std::vector<Eigen::Vector<double, 6>,
                   Eigen::aligned_allocator<Eigen::Vector<double, 6>>>{};
   this->new_H_iterates.resize(this->n_elems);
-
-  this->E_approx =
-      std::vector<Eigen::Vector<double, 3>,
-                  Eigen::aligned_allocator<Eigen::Vector<double, 3>>>{};
-  this->E_approx.resize(this->n_elems * iterations);
-  this->H_approx =
-      std::vector<Eigen::Vector<double, 3>,
-                  Eigen::aligned_allocator<Eigen::Vector<double, 3>>>{};
-  this->H_approx.resize(this->n_elems * iterations);
 
   this->normal = std::vector<std::array<Eigen::Vector3d, 4>>{};
   this->normal.resize(this->n_elems);
@@ -323,10 +313,6 @@ Eigen::Vector<double, 6> Solver::build_bH(size_t t_index, size_t f_index,
   return bH;
 };
 
-inline size_t Solver::_index(size_t t_index, size_t epoch) const {
-  return this->n_elems * epoch + t_index;
-}
-
 void Solver::first_step() {
   for (size_t t_index = 0; t_index < this->n_elems; t_index++) {
     const auto flux_H = this->compute_flux_H(t_index, 0);
@@ -369,232 +355,4 @@ void Solver::step() {
   // Swap old and new interpolation vectors
   this->old_E_iterates.swap(this->new_E_iterates);
   this->old_H_iterates.swap(this->new_H_iterates);
-}
-
-void Solver::postprocess() {
-
-  std::cout << "\nPost-processing...\n";
-
-  Eigen::Vector3d center{1.0 / 4.0, 1.0 / 4.0, 1.0 / 4.0};
-
-  std::array<Eigen::Vector3d, 6> shape_function_eval{};
-  for (size_t i = 0; i < 6; i++) {
-    shape_function_eval.at(i) = ShapeFunctions[i](center);
-  }
-
-  for (size_t t_index : tq::trange(this->n_elems)) {
-    Eigen::Matrix<double, 6, 3> phys_eval;
-
-    const auto &jac_T_decomp = manager.jacobian_T_decomp[t_index];
-    for (size_t i = 0; i < 6; ++i) {
-      // solve gives 3×1; assign to 1×3 row -> transpose
-      phys_eval.row(i) =
-          jac_T_decomp.solve(shape_function_eval.at(i)).transpose();
-    }
-
-#pragma omp parallel for schedule(static)
-    for (size_t epoch = 0; epoch < iterations; ++epoch) {
-      const auto &e6 = E_iterates.at(_index(t_index, epoch));           // 6×1
-      const auto &h6 = H_iterates.at(_index(t_index, epoch));           // 6×1
-      E_approx.at(_index(t_index, epoch)) = phys_eval.transpose() * e6; // 3×1
-      H_approx.at(_index(t_index, epoch)) = phys_eval.transpose() * h6; // 3×1
-    }
-  }
-};
-
-double Solver::get_E_approx_value(size_t t_index, size_t epoch,
-                                  size_t component) {
-  return this->E_approx.at(_index(t_index, epoch))(component);
-}
-double Solver::get_H_approx_value(size_t t_index, size_t epoch,
-                                  size_t component) {
-  return this->H_approx.at(_index(t_index, epoch))(component);
-}
-
-double Solver::get_scaled_weight(size_t t_index, size_t face_index,
-                                 size_t quadrature_index) const {
-  return this->scaled_weights.at(t_index).at(face_index).at(quadrature_index);
-}
-
-double Solver::get_E_coefficient_norm(size_t t_index, size_t epoch) const {
-  return this->E_iterates.at(_index(t_index, epoch)).norm();
-}
-
-double Solver::get_H_coefficient_norm(size_t t_index, size_t epoch) const {
-  return this->H_iterates.at(_index(t_index, epoch)).norm();
-}
-
-const Eigen::Vector<double, 6> &Solver::get_E_coefficients(size_t t_index,
-                                                           size_t epoch) const {
-  return this->E_iterates.at(_index(t_index, epoch));
-}
-
-const Eigen::Vector<double, 6> &Solver::get_H_coefficients(size_t t_index,
-                                                           size_t epoch) const {
-  return this->H_iterates.at(_index(t_index, epoch));
-}
-
-Eigen::Vector3d
-Solver::get_E_value_at_reference(size_t t_index, size_t epoch,
-                                 const Eigen::Vector3d &xi) const {
-  Eigen::Vector3d value = Eigen::Vector3d::Zero();
-  const auto &coefficients = this->E_iterates.at(_index(t_index, epoch));
-  const auto &jac_T_decomp = manager.jacobian_T_decomp[t_index];
-  for (size_t i = 0; i < 6; ++i) {
-    value += coefficients(i) * jac_T_decomp.solve(ShapeFunctions[i](xi));
-  }
-  return value;
-}
-
-Eigen::Vector3d
-Solver::get_H_value_at_reference(size_t t_index, size_t epoch,
-                                 const Eigen::Vector3d &xi) const {
-  Eigen::Vector3d value = Eigen::Vector3d::Zero();
-  const auto &coefficients = this->H_iterates.at(_index(t_index, epoch));
-  const auto &jac_T_decomp = manager.jacobian_T_decomp[t_index];
-  for (size_t i = 0; i < 6; ++i) {
-    value += coefficients(i) * jac_T_decomp.solve(ShapeFunctions[i](xi));
-  }
-  return value;
-}
-
-Eigen::Vector3d
-Solver::get_E_value_at_physical(size_t t_index, size_t epoch,
-                                const Eigen::Vector3d &x) const {
-  const auto &coords = this->mesh.get_tetrahedron(t_index).get_node_coords();
-  const auto &jac_decomp = manager.jacobian_decomp[t_index];
-  const Eigen::Vector3d xi = jac_decomp.solve(x - coords.col(0));
-  return get_E_value_at_reference(t_index, epoch, xi);
-}
-
-Eigen::Vector3d
-Solver::get_H_value_at_physical(size_t t_index, size_t epoch,
-                                const Eigen::Vector3d &x) const {
-  const auto &coords = this->mesh.get_tetrahedron(t_index).get_node_coords();
-  const auto &jac_decomp = manager.jacobian_decomp[t_index];
-  const Eigen::Vector3d xi = jac_decomp.solve(x - coords.col(0));
-  return get_H_value_at_reference(t_index, epoch, xi);
-}
-
-double Solver::get_time_step() const { return this->dt; }
-
-void Solver::set_port_impedance_scales(double abci_scale, double abco_scale) {
-  if (abci_scale < 0.0 || abco_scale < 0.0) {
-    throw std::invalid_argument("Port impedance scales must be non-negative");
-  }
-  this->abci_impedance_scale = abci_scale;
-  this->abco_impedance_scale = abco_scale;
-}
-
-double Solver::discrete_energy(size_t epoch) const {
-  double energy = 0.0;
-  for (size_t t_index = 0; t_index < this->n_elems; ++t_index) {
-    const auto &E = this->E_iterates.at(_index(t_index, epoch));
-    const auto &H = this->H_iterates.at(_index(t_index, epoch));
-    energy += E.dot(this->manager.T_eps[t_index] * E);
-    energy += H.dot(this->manager.T_mu[t_index] * H);
-  }
-  return energy;
-}
-
-Solver::EnergyDiagnostic Solver::energy_diagnostic(size_t epoch) const {
-  EnergyDiagnostic diagnostic{};
-  diagnostic.epoch = static_cast<int>(epoch);
-  diagnostic.time = epoch * this->dt;
-  diagnostic.energy = discrete_energy(epoch);
-  diagnostic.energy_rate =
-      epoch > 0 ? (diagnostic.energy - discrete_energy(epoch - 1)) / this->dt
-                : 0.0;
-
-  for (size_t t_index = 0; t_index < this->n_elems; ++t_index) {
-    const auto &faces = this->mesh.get_tetrahedron(t_index).get_faces();
-    const auto &neighbors = this->mesh.get_tetrahedron(t_index).get_neighbors();
-    const auto &E_coeff = this->E_iterates.at(_index(t_index, epoch));
-    const auto &H_coeff = this->H_iterates.at(_index(t_index, epoch));
-
-    for (size_t f_index = 0; f_index < faces.size(); ++f_index) {
-      if (neighbors.at(f_index) != -1) {
-        continue;
-      }
-
-      const int physical_group =
-          this->mesh.face_physical_group.at(faces.at(f_index));
-      const auto &normal = this->normal.at(t_index).at(f_index);
-      const auto &x_phys = this->x_phys.at(t_index).at(f_index);
-      const auto &Ne_phys = this->Ne_phys.at(t_index).at(f_index);
-      const auto &scaled_weights = this->scaled_weights.at(t_index).at(f_index);
-
-      double outward_power = 0.0;
-      double incident_outward_power = 0.0;
-      for (size_t q = 0; q < x_phys.size(); ++q) {
-        Eigen::Vector3d E = Eigen::Vector3d::Zero();
-        Eigen::Vector3d H = Eigen::Vector3d::Zero();
-        for (size_t i = 0; i < 6; ++i) {
-          E += E_coeff(i) * Ne_phys.at(i).at(q);
-          H += H_coeff(i) * Ne_phys.at(i).at(q);
-        }
-
-        outward_power += E.cross(H).dot(normal) * scaled_weights.at(q);
-
-        if (physical_group == this->mesh.ABCI) {
-          const Eigen::Vector3d E_i =
-              this->E_inc(diagnostic.time, x_phys.at(q));
-          const Eigen::Vector3d H_i =
-              this->H_inc(diagnostic.time, x_phys.at(q));
-          incident_outward_power +=
-              E_i.cross(H_i).dot(normal) * scaled_weights.at(q);
-        }
-      }
-
-      if (physical_group == this->mesh.ABCI) {
-        diagnostic.abci_outward_power += outward_power;
-        diagnostic.incident_inward_power -= incident_outward_power;
-
-        const auto bE = this->build_bE(t_index, f_index, diagnostic.time);
-        const auto bH = this->build_bH(t_index, f_index, diagnostic.time);
-        diagnostic.source_work_rate +=
-            2.0 *
-            (E_coeff.dot(-(1.0 / this->Z_waveguide) * bH) - H_coeff.dot(bE));
-        diagnostic.abci_impedance_rate +=
-            this->abci_impedance_scale *
-            ((1.0 / this->Z_waveguide) *
-                 E_coeff.dot(this->manager.F[t_index][f_index] * E_coeff) +
-             this->Z_waveguide *
-                 H_coeff.dot(this->manager.F[t_index][f_index] * H_coeff));
-      } else if (physical_group == this->mesh.ABCO) {
-        diagnostic.abco_outward_power += outward_power;
-        diagnostic.abco_impedance_rate +=
-            this->abco_impedance_scale *
-            ((1.0 / this->Z_waveguide) *
-                 E_coeff.dot(this->manager.F[t_index][f_index] * E_coeff) +
-             this->Z_waveguide *
-                 H_coeff.dot(this->manager.F[t_index][f_index] * H_coeff));
-      } else if (physical_group == this->mesh.Dirichlet) {
-        diagnostic.dirichlet_outward_power += outward_power;
-      }
-    }
-  }
-
-  return diagnostic;
-}
-
-void Solver::print_energy_diagnostics(size_t epoch_stride) const {
-  if (epoch_stride == 0) {
-    epoch_stride = 1;
-  }
-
-  std::cout << "\nEnergy diagnostics:\n"
-            << "epoch,time,energy,dE_dt,source_work_rate,ABCI_impedance_rate,"
-               "ABCO_impedance_rate,ABCI_outward_power,ABCO_outward_power,"
-               "Dirichlet_outward_power,incident_inward_power\n";
-  for (size_t epoch = 0; epoch < static_cast<size_t>(this->iterations);
-       epoch += epoch_stride) {
-    const auto d = energy_diagnostic(epoch);
-    std::cout << d.epoch << "," << d.time << "," << d.energy << ","
-              << d.energy_rate << "," << d.source_work_rate << ","
-              << d.abci_impedance_rate << "," << d.abco_impedance_rate << ","
-              << d.abci_outward_power << "," << d.abco_outward_power << ","
-              << d.dirichlet_outward_power << "," << d.incident_inward_power
-              << "\n";
-  }
 }
